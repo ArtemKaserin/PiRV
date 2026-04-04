@@ -1,0 +1,67 @@
+#include <iostream>
+#include <thread>
+#include <semaphore>
+#include <chrono>
+#include <random>
+#include <atomic>
+
+const int ITERATIONS = 3;
+std::counting_semaphore<1> sem_processing(0);
+std::counting_semaphore<1> sem_packaging(0);
+std::atomic<int> items_done(0);
+
+void loading() {
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::uniform_int_distribution<> dur(1, 2);
+    for (int i = 1; i <= ITERATIONS; ++i) {
+        int t = dur(gen);
+        std::cout << "[Loading] Item " << i << " started (" << t << " sec)" << std::endl;
+        std::this_thread::sleep_for(std::chrono::seconds(t));
+        std::cout << "[Loading] Item " << i << " completed" << std::endl;
+        sem_processing.release();
+    }
+}
+
+void processing() {
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::uniform_int_distribution<> dur(1, 2);
+    for (int i = 1; i <= ITERATIONS; ++i) {
+        sem_processing.acquire();
+        int t = dur(gen);
+        std::cout << "[Processing] Item " << i << " started (" << t << " sec)" << std::endl;
+        std::this_thread::sleep_for(std::chrono::seconds(t));
+        std::cout << "[Processing] Item " << i << " completed" << std::endl;
+        sem_packaging.release();
+    }
+}
+
+void packaging() {
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::uniform_int_distribution<> dur(1, 2);
+    for (int i = 1; i <= ITERATIONS; ++i) {
+        sem_packaging.acquire();
+        int t = dur(gen);
+        std::cout << "[Packaging] Item " << i << " started (" << t << " sec)" << std::endl;
+        std::this_thread::sleep_for(std::chrono::seconds(t));
+        std::cout << "[Packaging] Item " << i << " completed" << std::endl;
+        items_done++;
+    }
+}
+
+int main() {
+    auto start = std::chrono::steady_clock::now();
+    std::thread t1(loading);
+    std::thread t2(processing);
+    std::thread t3(packaging);
+    t1.join();
+    t2.join();
+    t3.join();
+    auto end = std::chrono::steady_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
+    std::cout << "\nAll items processed: " << items_done << std::endl;
+    std::cout << "Total time: " << duration << " ms" << std::endl;
+    return 0;
+}
