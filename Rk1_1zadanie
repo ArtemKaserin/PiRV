@@ -1,0 +1,109 @@
+#include <iostream>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <atomic>
+#include <random>
+#include <chrono>
+#include <vector>
+
+const int ZONES = 2;
+const int THRESHOLD = 3;
+const int REFILL_AMOUNT = 5;
+const int CHECKS = 10;
+
+struct Zone {
+    int stock;
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool need_refill;
+};
+
+std::vector<Zone> zones(ZONES);
+std::atomic<bool> stop(false);
+std::atomic<int> checks_done(0);
+
+std::mutex common_mtx;
+std::condition_variable refill_cv;
+
+bool any_need_refill() {
+    for (int i = 0; i < ZONES; ++i) {
+        if (zones[i].need_refill) return true;
+    }
+    return false;
+}
+
+void refiller() {
+    while (!stop) {
+        std::unique_lock<std::mutex> lock(common_mtx);
+        refill_cv.wait(lock, [] { return any_need_refill() || stop.load(); });
+        if (stop) break;
+        for (int i = 0; i < ZONES; ++i) {
+            std::lock_guard<std::mutex> zone_lock(zones[i].mtx);
+            if (zones[i].need_refill) {
+                zones[i].stock += REFILL_AMOUNT;
+                std::cout << "[Refiller] Zone " << i << " refilled by " << REFILL_AMOUNT
+                    << ". New stock: " << zones[i].stock << std::endl;
+                zones[i].need_refill = false;
+                zones[i].cv.notify_one();
+            }
+        }
+    }
+}
+
+void checker() {
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::uniform_int_distribution<> zone_dist(0, ZONES - 1);
+    std::uniform_int_distribution<> sleep_dist(100, 500);
+
+    for (int iter = 0; iter < CHECKS; ++iter) {
+        int zone_id = zone_dist(gen);
+        std::unique_lock<std::mutex> lock(zones[zone_id].mtx);
+        int current = zones[zone_id].stock;
+        std::cout << "[Checker] Zone " << zone_id << " stock = " << current << std::endl;
+
+        if (current < THRESHOLD) {
+            std::cout << "[Checker] Zone " << zone_id << " needs refill." << std::endl;
+            zones[zone_id].need_refill = true;
+
+            {
+                std::lock_guard<std::mutex> common_lock(common_mtx);
+                refill_cv.notify_one();
+            }
+
+            zones[zone_id].cv.wait(lock, [&] { return !zones[zone_id].need_refill; });
+            std::cout << "[Checker] Zone " << zone_id << " refill done. New stock = "
+                << zones[zone_id].stock << std::endl;
+        }
+
+        lock.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(sleep_dist(gen)));
+        checks_done++;
+    }
+    stop = true;
+    {
+        std::lock_guard<std::mutex> lock(common_mtx);
+        refill_cv.notify_one();
+    }
+}
+
+int main() {
+    for (int i = 0; i < ZONES; ++i) {
+        zones[i].stock = 2;
+        zones[i].need_refill = false;
+    }
+
+    std::thread t_checker(checker);
+    std::thread t_refiller(refiller);
+
+    t_checker.join();
+    t_refiller.join();
+
+    std::cout << "\n=== Final stock ===\n";
+    for (int i = 0; i < ZONES; ++i) {
+        std::cout << "Zone " << i << ": " << zones[i].stock << std::endl;
+    }
+
+    return 0;
+}
