@@ -1,0 +1,222 @@
+#include <iostream>
+#include <boost/thread.hpp>
+#include <queue>
+#include <vector>
+#include <string>
+#include <chrono>
+#include <random>
+#include <atomic>
+#include <cmath>
+
+enum TaskType {
+    FACTORIAL = 1,
+    FIBONACCI,
+    SUM_DIGITS,
+    IS_PRIME,
+    GCD,
+    REVERSE_NUMBER
+};
+
+struct Task {
+    int id;
+    TaskType type;
+    int arg1;
+    int arg2;
+    std::string result;
+    int priority;
+};
+
+struct ComparePriority {
+    bool operator()(const Task& a, const Task& b) {
+        return a.priority > b.priority;
+    }
+};
+
+std::priority_queue<Task, std::vector<Task>, ComparePriority> taskQueue;
+boost::mutex queueMutex;
+boost::condition_variable queueCond;
+std::atomic<bool> stop(false);
+std::vector<Task> results;
+boost::mutex resultsMutex;
+boost::mutex coutMutex;
+
+unsigned long long factorial(int n) {
+    unsigned long long res = 1;
+    for (int i = 2; i <= n; ++i) res *= i;
+    return res;
+}
+
+unsigned long long fibonacci(int n) {
+    if (n <= 1) return n;
+    unsigned long long a = 0, b = 1, c;
+    for (int i = 2; i <= n; ++i) {
+        c = a + b;
+        a = b;
+        b = c;
+    }
+    return b;
+}
+
+int sumOfDigits(int n) {
+    n = std::abs(n);
+    int sum = 0;
+    while (n > 0) {
+        sum += n % 10;
+        n /= 10;
+    }
+    return sum;
+}
+
+bool isPrime(int n) {
+    if (n <= 1) return false;
+    if (n <= 3) return true;
+    if (n % 2 == 0 || n % 3 == 0) return false;
+    for (int i = 5; i * i <= n; i += 6) {
+        if (n % i == 0 || n % (i + 2) == 0) return false;
+    }
+    return true;
+}
+
+int gcd(int a, int b) {
+    while (b) {
+        int t = b;
+        b = a % b;
+        a = t;
+    }
+    return a;
+}
+
+int reverseNumber(int n) {
+    int rev = 0;
+    while (n != 0) {
+        rev = rev * 10 + n % 10;
+        n /= 10;
+    }
+    return rev;
+}
+
+void processTask(Task& task) {
+    std::string resStr;
+    switch (task.type) {
+    case FACTORIAL:
+        resStr = std::to_string(factorial(task.arg1));
+        break;
+    case FIBONACCI:
+        resStr = std::to_string(fibonacci(task.arg1));
+        break;
+    case SUM_DIGITS:
+        resStr = std::to_string(sumOfDigits(task.arg1));
+        break;
+    case IS_PRIME:
+        resStr = isPrime(task.arg1) ? "Yes" : "No";
+        break;
+    case GCD:
+        resStr = std::to_string(gcd(task.arg1, task.arg2));
+        break;
+    case REVERSE_NUMBER:
+        resStr = std::to_string(reverseNumber(task.arg1));
+        break;
+    }
+    task.result = resStr;
+}
+
+void worker(int workerId) {
+    while (true) {
+        Task task;
+        bool hasTask = false;
+        {
+            boost::unique_lock<boost::mutex> lock(queueMutex);
+            queueCond.wait(lock, [] { return !taskQueue.empty() || stop.load(); });
+            if (stop && taskQueue.empty()) break;
+            if (!taskQueue.empty()) {
+                task = taskQueue.top();
+                taskQueue.pop();
+                hasTask = true;
+            }
+        }
+        if (hasTask) {
+            processTask(task);
+            {
+                boost::lock_guard<boost::mutex> lock(resultsMutex);
+                results.push_back(task);
+            }
+            {
+                boost::lock_guard<boost::mutex> lock(coutMutex);
+                std::cout << "[Worker " << workerId << "] Task " << task.id << " completed." << std::endl;
+            }
+        }
+    }
+}
+
+int main() {
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::uniform_int_distribution<> typeDist(1, 6);
+    std::uniform_int_distribution<> argDist(5, 30);
+    std::uniform_int_distribution<> arg2Dist(1, 20);
+    std::uniform_int_distribution<> priorityDist(1, 10);
+
+    const int NUM_TASKS = 12;
+    for (int i = 1; i <= NUM_TASKS; ++i) {
+        TaskType type = static_cast<TaskType>(typeDist(gen));
+        int arg1 = argDist(gen);
+        int arg2 = arg2Dist(gen);
+        if (type == GCD) {
+            arg1 = argDist(gen);
+            arg2 = arg2Dist(gen);
+        }
+        int priority = priorityDist(gen);
+        Task t = { i, type, arg1, arg2, "", priority };
+        {
+            boost::lock_guard<boost::mutex> lock(queueMutex);
+            taskQueue.push(t);
+        }
+    }
+
+    const int NUM_WORKERS = 3;
+    boost::thread_group workers;
+    for (int i = 1; i <= NUM_WORKERS; ++i) {
+        workers.create_thread(boost::bind(worker, i));
+    }
+
+    auto start = std::chrono::steady_clock::now();
+
+    queueCond.notify_all();
+
+    while (true) {
+        {
+            boost::lock_guard<boost::mutex> lock(queueMutex);
+            if (taskQueue.empty() && results.size() == NUM_TASKS) break;
+        }
+        boost::this_thread::sleep_for(boost::chrono::milliseconds(100));
+    }
+
+    stop = true;
+    queueCond.notify_all();
+    workers.join_all();
+
+    auto end = std::chrono::steady_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
+
+    std::cout << "\n=== Results ===" << std::endl;
+    for (const auto& task : results) {
+        std::string typeName;
+        switch (task.type) {
+        case FACTORIAL: typeName = "Factorial"; break;
+        case FIBONACCI: typeName = "Fibonacci"; break;
+        case SUM_DIGITS: typeName = "SumDigits"; break;
+        case IS_PRIME: typeName = "IsPrime"; break;
+        case GCD: typeName = "GCD"; break;
+        case REVERSE_NUMBER: typeName = "ReverseNumber"; break;
+        }
+        if (task.type == GCD) {
+            std::cout << "Task " << task.id << ": " << typeName << "(" << task.arg1 << "," << task.arg2 << ") = " << task.result << std::endl;
+        }
+        else {
+            std::cout << "Task " << task.id << ": " << typeName << "(" << task.arg1 << ") = " << task.result << std::endl;
+        }
+    }
+    std::cout << "\nTotal time: " << duration << " ms" << std::endl;
+
+    return 0;
+}
